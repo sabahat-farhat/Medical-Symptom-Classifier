@@ -77,6 +77,3 @@ docker run -p 8000:8000 -e HUB_MODEL_ID=your-username/symptom-classifier symptom
 | HuggingFace Hub | Free hosting; model loads from cloud at inference time |
 | `gretelai/symptom_to_diagnosis` | Clean, 24-class medical dataset with symptom → diagnosis pairs |
 
-## CV line
-
-> Fine-tuned DistilBERT with LoRA for medical symptom classification (24 classes); MLflow experiment tracking, FastAPI serving, HuggingFace Hub deployment

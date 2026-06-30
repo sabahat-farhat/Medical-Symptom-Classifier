@@ -1,47 +1,56 @@
 """
-Standalone evaluation script — run against any saved checkpoint.
+LEARN: Run this any time to evaluate a saved model checkpoint without re-training.
 
-Usage:
-    python evaluate.py --model_path ./best_model [--sample 500]
+A confusion matrix shows WHERE the model makes mistakes:
+  Rows = what the text actually was
+  Cols = what the model predicted
+  Diagonal = correct predictions (want these high)
+  Off-diagonal = mistakes (model confused one disease for another)
 """
 
+import os
+import sys
 import argparse
-import json
+from transformers import pipeline
+from sklearn.metrics import classification_report, accuracy_score
 
-import numpy as np
-from sklearn.metrics import classification_report, confusion_matrix
-from transformers import AutoModelForSequenceClassification, AutoTokenizer, pipeline
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dataset import get_dataset
+import training.config as cfg
+from training.dataset import load_data
+from datasets import load_dataset
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--model_path", default="./best_model")
-parser.add_argument("--sample", type=int, default=None)
-args = parser.parse_args()
 
-print(f"Loading model from {args.model_path}…")
-tokenizer = AutoTokenizer.from_pretrained(args.model_path)
-model = AutoModelForSequenceClassification.from_pretrained(args.model_path)
+def evaluate(model_path: str, num_samples: int = 200):
+    print(f"Loading model from: {model_path}")
+    classifier = pipeline(
+        "text-classification",
+        model=model_path,
+        tokenizer=model_path,
+        top_k=1,
+        device=-1,
+    )
 
-with open(f"{args.model_path}/label_map.json") as f:
-    maps = json.load(f)
-id2label = {int(k): v for k, v in maps["id2label"].items()}
+    print(f"Loading {num_samples} eval samples...")
+    raw = load_dataset(cfg.DATASET_NAME, split="test")
+    raw = raw.select(range(min(num_samples, len(raw))))
 
-clf = pipeline("text-classification", model=model, tokenizer=tokenizer, device=-1)
+    texts = raw["input_text"]
+    true_labels = raw["output_text"]
 
-_, _, _ = get_dataset(sample_size=args.sample)  # re-uses cached dataset
-dataset, label2id, _ = get_dataset(sample_size=args.sample)
-test_texts = dataset["test"]["input_ids"]  # already tokenized; load raw separately
+    print("Running inference...")
+    preds = classifier(list(texts), truncation=True, max_length=cfg.MAX_LENGTH, batch_size=16)
+    pred_labels = [p[0]["label"] for p in preds]
 
-# Load raw text for pipeline
-from datasets import load_dataset as _load
-raw = _load("gretelai/symptom_to_diagnosis", split="test")
-if args.sample:
-    raw = raw.select(range(min(args.sample, len(raw))))
+    acc = accuracy_score(true_labels, pred_labels)
+    print(f"\nAccuracy: {acc:.4f}\n")
+    print("Classification Report:")
+    print(classification_report(true_labels, pred_labels, zero_division=0))
 
-true_labels = [label2id[row["output_text"]] for row in raw]
-preds_raw = clf([row["input_text"] for row in raw], truncation=True, max_length=256)
-pred_labels = [int(p["label"].split("_")[-1]) for p in preds_raw]
 
-print("\nClassification Report:")
-print(classification_report(true_labels, pred_labels, target_names=list(label2id.keys())))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model_path", default=cfg.OUTPUT_DIR)
+    parser.add_argument("--samples", type=int, default=200)
+    args = parser.parse_args()
+    evaluate(args.model_path, args.samples)

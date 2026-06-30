@@ -1,155 +1,129 @@
 """
-Fine-tune DistilBERT with LoRA on medical symptom classification.
-Logs all metrics to MLflow; pushes best checkpoint to HuggingFace Hub.
+LEARN: Fine-tuning means taking a pre-trained model (DistilBERT already knows
+English grammar and semantics) and training it further on your specific task
+(medical symptom → diagnosis classification).
 
-Usage:
-    python train.py [--epochs 5] [--batch 16] [--lr 2e-4] [--sample 2000] [--push]
+We only update the model's weights for a few epochs on our small dataset.
+Without pre-training, 24-class classification would need millions of examples.
+With fine-tuning, 1000 examples is enough to get decent accuracy.
+
+MLflow tracks every experiment run so you can compare:
+  "Did more epochs help? Did a lower learning rate do better?"
 """
 
-import argparse
-import json
 import os
-
+import sys
 import mlflow
 import numpy as np
-import torch
-from peft import LoraConfig, TaskType, get_peft_model
-from sklearn.metrics import accuracy_score, f1_score
 from transformers import (
     AutoModelForSequenceClassification,
-    DataCollatorWithPadding,
-    AutoTokenizer,
-    Trainer,
-    TrainerCallback,
     TrainingArguments,
+    Trainer,
 )
+from sklearn.metrics import accuracy_score, f1_score
 
-from dataset import MODEL_CHECKPOINT, get_dataset
+# Run from project root: python -m training.train
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# ── CLI args ──────────────────────────────────────────────────────────────────
-parser = argparse.ArgumentParser()
-parser.add_argument("--epochs", type=int, default=5)
-parser.add_argument("--batch", type=int, default=16)
-parser.add_argument("--lr", type=float, default=2e-4)
-parser.add_argument("--lora_r", type=int, default=8)
-parser.add_argument("--lora_alpha", type=int, default=16)
-parser.add_argument("--sample", type=int, default=None, help="Subset size for quick experiments")
-parser.add_argument("--push", action="store_true", help="Push best model to HuggingFace Hub")
-parser.add_argument("--hub_model_id", type=str, default=None, help="your-username/model-name")
-args = parser.parse_args()
+import training.config as cfg
+from training.dataset import load_data, ID2LABEL, LABEL2ID
 
-# ── Data ──────────────────────────────────────────────────────────────────────
-print("Loading dataset…")
-dataset, label2id, id2label = get_dataset(sample_size=args.sample)
-num_labels = len(label2id)
-print(f"  {num_labels} classes | train={len(dataset['train'])} | test={len(dataset['test'])}")
 
-# ── Model + LoRA ──────────────────────────────────────────────────────────────
-print("Loading base model and applying LoRA…")
-base_model = AutoModelForSequenceClassification.from_pretrained(
-    MODEL_CHECKPOINT,
-    num_labels=num_labels,
-    id2label=id2label,
-    label2id=label2id,
-)
-
-lora_cfg = LoraConfig(
-    task_type=TaskType.SEQ_CLS,
-    r=args.lora_r,
-    lora_alpha=args.lora_alpha,
-    lora_dropout=0.1,
-    target_modules=["q_lin", "v_lin"],  # DistilBERT attention projections
-)
-model = get_peft_model(base_model, lora_cfg)
-model.print_trainable_parameters()
-
-# ── Metrics ───────────────────────────────────────────────────────────────────
 def compute_metrics(eval_pred):
     logits, labels = eval_pred
-    preds = np.argmax(logits, axis=-1)
+    predictions = np.argmax(logits, axis=-1)
     return {
-        "accuracy": accuracy_score(labels, preds),
-        "f1_macro": f1_score(labels, preds, average="macro", zero_division=0),
-        "f1_weighted": f1_score(labels, preds, average="weighted", zero_division=0),
+        "accuracy": accuracy_score(labels, predictions),
+        "f1_macro": f1_score(labels, predictions, average="macro"),
     }
 
-# ── MLflow callback ───────────────────────────────────────────────────────────
-class MLflowCallback(TrainerCallback):
-    def on_log(self, args, state, control, logs=None, **kwargs):
-        if logs:
-            mlflow.log_metrics(
-                {k: v for k, v in logs.items() if isinstance(v, (int, float))},
-                step=state.global_step,
-            )
 
-# ── Training ──────────────────────────────────────────────────────────────────
-tokenizer = AutoTokenizer.from_pretrained(MODEL_CHECKPOINT)
-collator = DataCollatorWithPadding(tokenizer=tokenizer)
+def train():
+    print("=" * 60)
+    print("DistilBERT Fine-tuning: Symptom → Diagnosis")
+    print("=" * 60)
 
-training_args = TrainingArguments(
-    output_dir="./checkpoints",
-    num_train_epochs=args.epochs,
-    per_device_train_batch_size=args.batch,
-    per_device_eval_batch_size=args.batch,
-    learning_rate=args.lr,
-    weight_decay=0.01,
-    eval_strategy="epoch",
-    save_strategy="epoch",
-    load_best_model_at_end=True,
-    metric_for_best_model="f1_macro",
-    logging_steps=20,
-    report_to="none",  # we handle logging via callback
-    fp16=torch.cuda.is_available(),
-)
+    train_dataset, eval_dataset, tokenizer = load_data()
 
-mlflow.set_experiment("symptom-classification")
-with mlflow.start_run():
-    mlflow.log_params({
-        "model": MODEL_CHECKPOINT,
-        "lora_r": args.lora_r,
-        "lora_alpha": args.lora_alpha,
-        "epochs": args.epochs,
-        "batch_size": args.batch,
-        "learning_rate": args.lr,
-        "num_labels": num_labels,
-        "sample_size": args.sample or "full",
-    })
+    # ID2LABEL / LABEL2ID are populated by load_data() above — import after calling it
+    from training.dataset import ID2LABEL, LABEL2ID  # noqa: E402
+
+    print(f"\nLoading base model: {cfg.MODEL_NAME} ({len(ID2LABEL)} classes)")
+    model = AutoModelForSequenceClassification.from_pretrained(
+        cfg.MODEL_NAME,
+        num_labels=len(ID2LABEL),
+        id2label=ID2LABEL,
+        label2id=LABEL2ID,
+    )
+
+    training_args = TrainingArguments(
+        output_dir=cfg.OUTPUT_DIR,
+        num_train_epochs=cfg.EPOCHS,
+        per_device_train_batch_size=cfg.BATCH_SIZE,
+        per_device_eval_batch_size=cfg.BATCH_SIZE,
+        learning_rate=cfg.LEARNING_RATE,
+        weight_decay=cfg.WEIGHT_DECAY,
+        eval_strategy="epoch",
+        save_strategy="epoch",
+        load_best_model_at_end=True,
+        metric_for_best_model="accuracy",
+        logging_steps=50,
+        report_to="none",   # we log to MLflow manually
+    )
 
     trainer = Trainer(
         model=model,
         args=training_args,
-        train_dataset=dataset["train"],
-        eval_dataset=dataset["test"],
-        tokenizer=tokenizer,
-        data_collator=collator,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
         compute_metrics=compute_metrics,
-        callbacks=[MLflowCallback()],
     )
 
-    print("Training…")
-    trainer.train()
+    # --- MLflow ---
+    mlflow.set_experiment(cfg.MLFLOW_EXPERIMENT)
 
-    # Final eval
-    results = trainer.evaluate()
-    mlflow.log_metrics({f"final_{k}": v for k, v in results.items() if isinstance(v, float)})
-    print("Eval results:", results)
+    with mlflow.start_run() as run:
+        print(f"\nMLflow run ID: {run.info.run_id}")
 
-    # Save label maps alongside the model
-    os.makedirs("./best_model", exist_ok=True)
-    with open("./best_model/label_map.json", "w") as f:
-        json.dump({"label2id": label2id, "id2label": {str(k): v for k, v in id2label.items()}}, f, indent=2)
+        mlflow.log_params({
+            "model_name": cfg.MODEL_NAME,
+            "dataset": cfg.DATASET_NAME,
+            "num_labels": len(ID2LABEL),
+            "max_length": cfg.MAX_LENGTH,
+            "batch_size": cfg.BATCH_SIZE,
+            "epochs": cfg.EPOCHS,
+            "learning_rate": cfg.LEARNING_RATE,
+            "train_samples": cfg.TRAIN_SAMPLES,
+            "eval_samples": cfg.EVAL_SAMPLES,
+        })
 
-    # Merge LoRA weights and save full model
-    merged = model.merge_and_unload()
-    merged.save_pretrained("./best_model")
-    tokenizer.save_pretrained("./best_model")
-    mlflow.log_artifacts("./best_model", artifact_path="model")
-    print("Model saved to ./best_model")
+        print("\nTraining...")
+        trainer.train()
 
-    if args.push:
-        if not args.hub_model_id:
-            raise ValueError("Pass --hub_model_id your-username/model-name to push")
-        print(f"Pushing to HuggingFace Hub: {args.hub_model_id}")
-        merged.push_to_hub(args.hub_model_id)
-        tokenizer.push_to_hub(args.hub_model_id)
-        print("Done!")
+        print("\nEvaluating...")
+        metrics = trainer.evaluate()
+
+        mlflow.log_metrics({
+            "eval_accuracy": metrics["eval_accuracy"],
+            "eval_f1_macro": metrics["eval_f1_macro"],
+            "eval_loss": metrics["eval_loss"],
+        })
+
+        print(f"\nSaving model to {cfg.OUTPUT_DIR} ...")
+        trainer.save_model(cfg.OUTPUT_DIR)
+        tokenizer.save_pretrained(cfg.OUTPUT_DIR)
+        mlflow.log_artifacts(cfg.OUTPUT_DIR, artifact_path="model")
+
+        print("\n" + "=" * 60)
+        print("TRAINING COMPLETE")
+        print(f"  Accuracy : {metrics['eval_accuracy']:.4f}")
+        print(f"  F1 Macro : {metrics['eval_f1_macro']:.4f}")
+        print(f"  Model saved: {cfg.OUTPUT_DIR}")
+        print("=" * 60)
+        print("\nNext steps:")
+        print("  mlflow ui          → view experiment at http://localhost:5000")
+        print("  cd backend && uvicorn app.main:app --reload  → start API")
+
+
+if __name__ == "__main__":
+    train()

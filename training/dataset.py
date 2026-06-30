@@ -1,49 +1,56 @@
 """
 LEARN: This file handles data loading and tokenization.
 
-AG News is a classic 4-class news benchmark on HuggingFace.
-No manual download needed — datasets.load_dataset() handles everything.
+The gretelai/symptom_to_diagnosis dataset has two columns:
+  - input_text:  symptom description in plain English
+  - output_text: diagnosis label (e.g. "Diabetes", "Migraine")
 
 Tokenization converts raw text → token IDs a transformer can process:
-  "Stock market rises" → [101, 4827, 2535, 7473, 102, 0, 0 ...]
-  Each number maps to a word/subword in DistilBERT's 30,522-word vocabulary.
+  "I have a fever and sore throat" → [101, 1045, 2031, 1037, ...]
+  Each number maps to a word/subword in DistilBERT's vocabulary.
 """
 
 from datasets import load_dataset
 from transformers import AutoTokenizer
 import training.config as cfg
 
-ID2LABEL = {i: name for i, name in enumerate(cfg.LABEL_NAMES)}
-LABEL2ID = {name: i for i, name in ID2LABEL.items()}
-
-
-def get_tokenizer():
-    return AutoTokenizer.from_pretrained(cfg.MODEL_NAME)
+# Will be populated after loading the dataset
+ID2LABEL = {}
+LABEL2ID = {}
 
 
 def load_data():
-    print("Loading AG News dataset from HuggingFace...")
-    dataset = load_dataset(cfg.DATASET_NAME)
+    print(f"Loading dataset: {cfg.DATASET_NAME}")
+    raw = load_dataset(cfg.DATASET_NAME)
 
+    # Build label maps from all unique diagnosis labels
+    all_labels = sorted(set(raw["train"]["output_text"]))
+    global ID2LABEL, LABEL2ID
+    ID2LABEL = {i: label for i, label in enumerate(all_labels)}
+    LABEL2ID = {label: i for i, label in ID2LABEL.items()}
+    print(f"Found {len(all_labels)} unique diagnosis categories")
+
+    # Subsample if configured
     if cfg.TRAIN_SAMPLES:
-        dataset["train"] = dataset["train"].select(range(cfg.TRAIN_SAMPLES))
+        raw["train"] = raw["train"].select(range(min(cfg.TRAIN_SAMPLES, len(raw["train"]))))
     if cfg.EVAL_SAMPLES:
-        dataset["test"] = dataset["test"].select(range(cfg.EVAL_SAMPLES))
+        raw["test"] = raw["test"].select(range(min(cfg.EVAL_SAMPLES, len(raw["test"]))))
 
-    tokenizer = get_tokenizer()
+    tokenizer = AutoTokenizer.from_pretrained(cfg.MODEL_NAME)
 
     print(f"Tokenizing (max_length={cfg.MAX_LENGTH})...")
     def tokenize(batch):
-        return tokenizer(
-            batch["text"],
+        tokenized = tokenizer(
+            batch["input_text"],
             padding="max_length",
             truncation=True,
             max_length=cfg.MAX_LENGTH,
         )
+        tokenized["labels"] = [LABEL2ID[label] for label in batch["output_text"]]
+        return tokenized
 
-    tokenized = dataset.map(tokenize, batched=True)
-    tokenized = tokenized.rename_column("label", "labels")
-    tokenized.set_format("torch", columns=["input_ids", "attention_mask", "labels"])
+    tokenized = raw.map(tokenize, batched=True, remove_columns=raw["train"].column_names)
+    tokenized.set_format("torch")
 
     print(f"  Train: {len(tokenized['train'])} samples")
     print(f"  Eval:  {len(tokenized['test'])} samples")

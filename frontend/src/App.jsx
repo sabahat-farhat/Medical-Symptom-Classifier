@@ -21,7 +21,7 @@ export default function App() {
     setError(null);
     setResult(null);
     try {
-      const { data } = await axios.post("/predict", { text });
+      const { data } = await axios.post("http://localhost:8000/predict/", { text });
       setResult(data);
     } catch (e) {
       setError(e.response?.data?.detail ?? "Server error — is the backend running?");
@@ -40,7 +40,7 @@ export default function App() {
       <div className="w-full max-w-2xl mb-10 text-center">
         <div className="inline-flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-full px-4 py-1 text-xs text-slate-400 mb-4">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          DistilBERT · LoRA fine-tuned · MLflow tracked
+          DistilBERT · Fine-tuned · MLflow tracked
         </div>
         <h1 className="text-4xl font-bold tracking-tight mb-2">
           Medical Symptom Classifier
@@ -85,7 +85,7 @@ export default function App() {
             <button
               key={i}
               onClick={() => setText(ex)}
-              className="text-left text-xs text-slate-400 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-2 transition truncate"
+              className="text-left text-xs text-slate-400 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-2 transition"
             >
               {ex}
             </button>
@@ -102,11 +102,11 @@ export default function App() {
 
       {/* Results */}
       {result && (
-        <div className="w-full max-w-2xl bg-slate-800 border border-slate-700 rounded-2xl p-6 shadow-xl animate-fade-in">
+        <div className="w-full max-w-2xl bg-slate-800 border border-slate-700 rounded-2xl p-6 shadow-xl">
           <div className="flex items-start justify-between mb-6">
             <div>
               <p className="text-xs text-slate-400 uppercase tracking-wide mb-1">Predicted diagnosis</p>
-              <h2 className="text-2xl font-bold text-white">{result.prediction}</h2>
+              <h2 className="text-2xl font-bold text-white">{result.label}</h2>
             </div>
             <div className="text-right">
               <p className="text-xs text-slate-400 uppercase tracking-wide mb-1">Confidence</p>
@@ -116,20 +116,20 @@ export default function App() {
             </div>
           </div>
 
-          <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Top 3 predictions</p>
+          <p className="text-xs text-slate-400 uppercase tracking-wide mb-3">Top predictions</p>
           <div className="flex flex-col gap-2">
-            {result.top3.map((item, i) => (
+            {result.all_scores.map((item, i) => (
               <ConfidenceBar
                 key={i}
                 label={item.label}
-                confidence={item.confidence}
+                confidence={item.score}
                 highlight={i === 0}
               />
             ))}
           </div>
 
           <p className="text-xs text-slate-500 mt-4">
-            This is a demo ML model and is not a substitute for professional medical advice.
+            This is a demo ML model — not a substitute for professional medical advice.
           </p>
         </div>
       )}

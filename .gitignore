@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Training artifacts
+training/checkpoints/
+training/best_model/
+training/mlruns/
+mlruns/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Env
+.env
+*.env
+
+# HuggingFace cache
+~/.cache/huggingface/

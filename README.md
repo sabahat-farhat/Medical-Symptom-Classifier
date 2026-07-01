@@ -32,7 +32,6 @@ training/train.py  →  MLflow  →  backend/trained_model/
 ### 1 — Set up Python environment (use Python 3.11)
 
 ```bash
-cd 02-finetuned-nlp-mlops
 py -3.11 -m venv venv
 venv\Scripts\activate
 pip install -r backend/requirements.txt
@@ -41,7 +40,7 @@ pip install -r backend/requirements.txt
 ### 2 — Train the model
 
 ```bash
-# From project root (02-finetuned-nlp-mlops/)
+# From project root
 python -m training.train
 ```
 
